@@ -5,6 +5,8 @@ from sklearn.preprocessing import StandardScaler
 import tensorflow as tf
 from tensorflow.keras import layers, models
 
+tf.keras.utils.set_random_seed(42) # NNs start with random weights
+
 df = pd.read_csv("data/H17K-1_0.2m_daily.csv")
 
 df["date"] = pd.to_datetime(df["date"])
@@ -25,6 +27,7 @@ test_raw  = temperatures[val_end:]
 
 # Scale the data (NNs train better on data with values close to 0)
 scaler = StandardScaler()
+scaler.fit(train_raw)
 # scaler was fit on train_raw only; now apply it to the full series
 scaled = scaler.transform(temperatures)
 
@@ -129,7 +132,7 @@ model = models.Sequential([
 
     # Fully connected layers
     layers.Dense(128, activation="relu"),
-    layers.Dropout(0.2),
+    layers.Dropout(0.4),
     layers.Dense(horizon),
 
     # Reshape to match y: (samples, 14, 1)
@@ -192,3 +195,50 @@ print(f"Baseline MAE: {base_mae:.2f} °C")
 # Feel free to change the parameters or the number of layers if you would like
 
 ### Results
+
+# Run 1
+
+# Default settings
+# CNN MAE:  1.71 °C
+# CNN RMSE: 2.22 °C
+# Baseline MAE: 1.38 °C
+
+# The temperature is more accurate if we repeated the last known temperature for the remaining 14 days
+# Likely due to less data, where the training windows overlap a lot, so they aren't all completely independent.
+
+
+# Run 2
+
+# lookback = 90, dilation_rates = range(7) (More training windows)
+# CNN MAE:  1.39 °C
+# CNN RMSE: 1.70 °C
+# Baseline MAE: 1.38 °C
+
+# Performs on par with the baseline, nothing too special
+
+
+# Run 3
+
+# n_filters = 16	(working with a smaller model to prevent overfitting on smaller data)
+# CNN MAE:  1.53 °C
+# CNN RMSE: 1.82 °C
+# Baseline MAE: 1.38 °C
+
+# Not really an improvement from Run 2.
+
+
+# Run 4
+
+# Dropout(0.4)	(More regularization)
+# CNN MAE:  1.75 °C
+# CNN RMSE: 2.28 °C
+# Baseline MAE: 1.38 °C
+
+# Also not much of an improvement.
+
+
+## Final Thoughts 
+
+# I can test more if needed, but looks like not really a big improvement. The CNN model didn't
+# outperform the baseline by a significant amount, where the baseline is just using the last known
+# temperature as the prediction of the next 14 days' temperatures.
