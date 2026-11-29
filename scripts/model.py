@@ -37,7 +37,7 @@ val   = scaler.transform(val_raw)
 test  = scaler.transform(test_raw)
 
 # Forecasting parameters
-lookback = 60 # ~6-months look back, feel free to experiement with whatever you like
+lookback = 30 # ~1-month look back
 horizon = 14 # forecast two weeks 
 
 # Windowing function (make examples so the CNN can learn)
@@ -101,21 +101,13 @@ model = models.Sequential([
         padding="causal",
         activation="relu"
     ),
-
-    layers.Conv1D(
-        filters=n_filters,
-        kernel_size=filter_width,
-        dilation_rate=32,
-        padding="causal",
-        activation="relu"
-    ),
     
     # Keep only the last timestep (it has "seen" the whole 180-day window)
     layers.Lambda(lambda x: x[:, -1, :]),
 
     # Fully connected layers
     layers.Dense(128, activation="relu"),
-    layers.Dropout(0.4),
+    layers.Dropout(0.2),
     layers.Dense(horizon),
 
     # Reshape to match y: (samples, 14, 1)
@@ -162,55 +154,58 @@ model.summary()
 
 # Visualizing results
 def plot_forecast(
-    df, X_test, y_test, pred_c,
-    test_start, lookback=60, horizon=14,
+    df, y_test, pred_c,
+    test_start, lookback=30, horizon=14,
     window_idx=0
 ):
 
-    # Original dataset dates
     dates = df["date"].values
 
     # Find the starting index of this forecast
     forecast_start = test_start + window_idx
 
-    # Historical dates and temperatures
-    history_dates = dates[
-        forecast_start - lookback : forecast_start
-    ]
+    # Show only the 7 days immediately before the forecast
+    display_window = 7
 
-    history_temps = to_celsius(
-        X_test[window_idx]
-    ).flatten()
-
-    # Future dates
+    # Future dates for the selected forecast
     future_dates = dates[
         forecast_start : forecast_start + horizon
     ]
 
-    # Actual and predicted temperatures
+    # Actual and predicted temperatures for the 14-day forecast
     actual = to_celsius(y_test[window_idx]).flatten()
     predicted = pred_c[window_idx].flatten()
 
-    plt.figure(figsize=(12, 5))
+    plt.figure(figsize=(13, 6))
 
+    # Actual temperatures throughout the historical and test periods
     plt.plot(
-        history_dates, history_temps,
-        label="Historical Temperature"
-    )
-
-    plt.plot(
-        future_dates, actual,
+        dates, df["temp_c"].values,
         label="Actual Temperature",
-        marker="o"
+        color="black",
+        linewidth=1.5
     )
 
+    # Selected 14-day CNN forecast
     plt.plot(
         future_dates, predicted,
         label="Predicted Temperature",
+        color="green",
         marker="o",
-        linestyle="--"
+        linestyle="--",
+        linewidth=2
     )
 
+    # Highlight actual values during the forecast period
+    plt.plot(
+        future_dates, actual,
+        label="Actual Forecast-Period Temperature",
+        color="orange",
+        marker="o",
+        linewidth=2
+    )
+
+    # Forecast origin
     plt.axvline(
         future_dates[0],
         linestyle=":",
@@ -221,20 +216,95 @@ def plot_forecast(
     plt.xlabel("Date")
     plt.ylabel("Soil Temperature (°C)")
     plt.title("14-Day Soil Temperature Forecast")
-
+    plt.xlim(
+        dates[forecast_start - display_window],
+        future_dates[-1]
+    )
     plt.legend()
     plt.xticks(rotation=30)
     plt.grid(alpha=0.3)
     plt.tight_layout()
 
-    # Import to image
-    plt.savefig("graphs/forecast_results.png", dpi=300, bbox_inches='tight')
+    plt.savefig(
+        "graphs/forecast_results.png",
+        dpi=300,
+        bbox_inches="tight"
+    )
 
 
 plot_forecast(
-    df, X_test, y_test, pred_c,
+    df, y_test, pred_c,
     test_start=val_end,
-    window_idx=30
+    window_idx=94
+)
+
+def plot_rolling_averages(df, pred_c, test_start, test_end = n, window=7):
+
+    # Actual observations throughout the test period
+    actual = df["temp_c"].iloc[test_start:test_end-13].values
+    dates = df["date"].iloc[test_start:test_end-13].values
+
+    # First prediction from each forecast window:
+    # one-day-ahead rolling predictions
+    predictions = pred_c[:, 0, 0]
+
+    pred_dates = dates[:len(predictions)]
+
+    # Calculate rolling averages
+    actual_avg = (
+        pd.Series(actual)
+        .rolling(window=window, min_periods=1)
+        .mean()
+    )
+
+    pred_avg = (
+        pd.Series(predictions)
+        .rolling(window=window, min_periods=1)
+        .mean()
+    )
+
+    # Plot
+    plt.figure(figsize=(13, 6))
+
+    plt.plot(
+        dates, actual,
+        color="black",
+        alpha=0.45,
+        linewidth=1,
+        label="Actual Temperature"
+    )
+
+    plt.plot(
+        dates, actual_avg,
+        color="blue",
+        linewidth=2,
+        linestyle="--",
+        label=f"{window}-Day Average Actual"
+    )
+
+    plt.plot(
+        pred_dates, pred_avg,
+        color="red",
+        linewidth=2,
+        linestyle=":",
+        label=f"{window}-Day Average Prediction"
+    )
+
+    plt.xlabel("Date")
+    plt.ylabel("Soil Temperature (°C)")
+    plt.title("Actual vs Predicted Soil Temperature Trends")
+
+    plt.legend()
+    plt.grid(alpha=0.3)
+    plt.xticks(rotation=30)
+    plt.tight_layout()
+    plt.savefig("graphs/forecast_results_averages.png", dpi=300, bbox_inches='tight')
+
+plot_rolling_averages(
+    df,
+    pred_c,
+    test_start=val_end,
+    window=7
 )
 
 # Final MAE and RMSE
@@ -252,62 +322,12 @@ baseline = np.repeat(last_c, horizon, axis=1)      # repeat it 14 times
 base_mae = np.mean(np.abs(baseline - true_c))
 print(f"Baseline MAE: {base_mae:.2f} °C")
 
-# Feel free to change the parameters or the number of layers if you would like
 
 ### Results
 
-# Run 1
-
-# Default settings
-# CNN MAE:  1.71 °C
-# CNN RMSE: 2.22 °C
-# Baseline MAE: 1.38 °C
-
-# The temperature is more accurate if we repeated the last known temperature for the remaining 14 days
-# Likely due to less data, where the training windows overlap a lot, so they aren't all completely independent.
-
-
-# Run 2
-
-# lookback = 90, dilation_rates = range(7) (More training windows)
-# CNN MAE:  1.39 °C
-# CNN RMSE: 1.70 °C
-# Baseline MAE: 1.38 °C
-
-# Performs on par with the baseline, nothing too special
-
-
-# Run 3
-
-# n_filters = 16	(working with a smaller model to prevent overfitting on smaller data)
-# CNN MAE:  1.53 °C
-# CNN RMSE: 1.82 °C
-# Baseline MAE: 1.38 °C
-
-# Not really an improvement from Run 2.
-
-
-# Run 4
-
-# Dropout(0.4)	(More regularization)
-# CNN MAE:  1.75 °C
-# CNN RMSE: 2.28 °C
-# Baseline MAE: 1.38 °C
-
-# Also not much of an improvement.
-
-# Run 5
-
-# lookback = 60, dilation_rates = range(6)
+# lookback = 30, dilation_rates = [1,2,4,8,16]
 # CNN MAE:  1.06 °C
 # CNN RMSE: 1.36 °C
 # Baseline MAE: 1.38 °C
 
 # Performs slightly better than the baseline.
-
-
-## Final Thoughts 
-
-# I can test more if needed, but looks like not really a big improvement. The CNN model didn't
-# outperform the baseline by a significant amount, where the baseline is just using the last known
-# temperature as the prediction of the next 14 days' temperatures.
