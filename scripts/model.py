@@ -13,16 +13,47 @@ df = df.sort_values("date").reset_index(drop=True)
 # Extract temperature values
 temperatures = df["temp_c"].values.reshape(-1, 1)
 
-### TODO: CREATE TRAINING SPLITS 
+### Create Training splits
+# 70/15/15 train/val/test split
+n = len(temperatures)
+train_end = int(n * 0.70)
+val_end   = int(n * 0.85)
+
+train_raw = temperatures[:train_end]
+val_raw   = temperatures[train_end:val_end]
+test_raw  = temperatures[val_end:]
+
+# Scale the data (NNs train better on data with values close to 0)
+scaler = StandardScaler()
+# scaler was fit on train_raw only; now apply it to the full series
+scaled = scaler.transform(temperatures)
+
+train = scaler.transform(train_raw)
+val   = scaler.transform(val_raw)
+test  = scaler.transform(test_raw)
+
+# Forecasting parameters
+lookback = 180 # ~6-months look back, feel free to experiement with whatever you like
+horizon = 14 # forecast two weeks 
+
+# Windowing function (make examples so the CNN can learn)
+def make_windows(series, lookback, horizon, start, end):
+    # Targets fall in [start, end). Inputs may reach back before start.
+    X, y = [], []
+    for i in range(start, end - horizon + 1):
+        X.append(series[i - lookback : i])      # 180 days before i
+        y.append(series[i : i + horizon])       # 14 days starting at i
+    return np.array(X), np.array(y)
+
+X_train, y_train = make_windows(scaled, lookback, horizon, lookback,  train_end)
+X_val,   y_val   = make_windows(scaled, lookback, horizon, train_end, val_end)
+X_test,  y_test  = make_windows(scaled, lookback, horizon, val_end,   n)
 
 # CNN parameters
 n_filters = 32
 filter_width = 2
 dilation_rates = [2**i for i in range(8)]
 
-# Forecasting parameters
-lookback = 180 # ~6-months look back, feel free to experiement with whatever you like
-horizon = 14 # forecast two weeks 
 
 model = models.Sequential([
     # Input layer
@@ -92,14 +123,17 @@ model = models.Sequential([
         padding="causal",
         activation="relu"
     ),
+    
+    # Keep only the last timestep (it has "seen" the whole 180-day window)
+    layers.Lambda(lambda x: x[:, -1, :]),
 
     # Fully connected layers
     layers.Dense(128, activation="relu"),
     layers.Dropout(0.2),
-    layers.Dense(1),
+    layers.Dense(horizon),
 
-    # Extract the final 14 predictions
-    layers.Lambda(lambda x: x[:, -horizon:, :])
+    # Reshape to match y: (samples, 14, 1)
+    layers.Reshape((horizon, 1))
 ])
 
 model.compile(
@@ -108,7 +142,53 @@ model.compile(
     metrics=["mae"]
 )
 
+### Training
+
+# Checks error on validation set, stops if no improvement after 8 epochs
+# This also helps with preventing overfitting
+early_stop = tf.keras.callbacks.EarlyStopping(
+    monitor="val_loss",
+    patience=8,
+    restore_best_weights=True
+)
+
+# Train the model
+history = model.fit(
+    X_train, y_train,
+    validation_data=(X_val, y_val),
+    epochs=100, # Max, it is likely to end earlier
+    batch_size=32, # Look at 32 examples, adjust weights, move onto next 32
+    callbacks=[early_stop],
+    verbose=2
+)
+
+# Predict
+pred = model.predict(X_test)
+
+# Scale back to celsius so we can interpret results
+def to_celsius(a):
+    return scaler.inverse_transform(a.reshape(-1, 1)).reshape(a.shape)
+
+pred_c = to_celsius(pred)
+true_c = to_celsius(y_test)
+
 model.summary()
 
-### TODO: train + evaluate
+# Final MAE and RMSE
+mae  = np.mean(np.abs(pred_c - true_c))
+rmse = np.sqrt(np.mean((pred_c - true_c) ** 2))
+
+print(f"CNN MAE:  {mae:.2f} °C")
+print(f"CNN RMSE: {rmse:.2f} °C")
+
+# Compare this with baseline 
+# (predict the temp of next 14 days is the same as last day the model saw)
+last_c = to_celsius(X_test[:, -1:, :])             # last known day, (95, 1, 1)
+baseline = np.repeat(last_c, horizon, axis=1)      # repeat it 14 times
+
+base_mae = np.mean(np.abs(baseline - true_c))
+print(f"Baseline MAE: {base_mae:.2f} °C")
+
 # Feel free to change the parameters or the number of layers if you would like
+
+### Results
