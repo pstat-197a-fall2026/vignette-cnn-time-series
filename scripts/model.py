@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 from sklearn.preprocessing import StandardScaler
 import tensorflow as tf
 from tensorflow.keras import layers, models
+import matplotlib.pyplot as plt
 
 tf.keras.utils.set_random_seed(42) # NNs start with random weights
 
@@ -36,7 +37,7 @@ val   = scaler.transform(val_raw)
 test  = scaler.transform(test_raw)
 
 # Forecasting parameters
-lookback = 180 # ~6-months look back, feel free to experiement with whatever you like
+lookback = 60 # ~6-months look back, feel free to experiement with whatever you like
 horizon = 14 # forecast two weeks 
 
 # Windowing function (make examples so the CNN can learn)
@@ -44,7 +45,7 @@ def make_windows(series, lookback, horizon, start, end):
     # Targets fall in [start, end). Inputs may reach back before start.
     X, y = [], []
     for i in range(start, end - horizon + 1):
-        X.append(series[i - lookback : i])      # 180 days before i
+        X.append(series[i - lookback : i])      # 60 days before i
         y.append(series[i : i + horizon])       # 14 days starting at i
     return np.array(X), np.array(y)
 
@@ -55,8 +56,6 @@ X_test,  y_test  = make_windows(scaled, lookback, horizon, val_end,   n)
 # CNN parameters
 n_filters = 32
 filter_width = 2
-dilation_rates = [2**i for i in range(8)]
-
 
 model = models.Sequential([
     # Input layer
@@ -110,22 +109,6 @@ model = models.Sequential([
         padding="causal",
         activation="relu"
     ),
-
-    layers.Conv1D(
-        filters=n_filters,
-        kernel_size=filter_width,
-        dilation_rate=64,
-        padding="causal",
-        activation="relu"
-    ),
-
-    layers.Conv1D(
-        filters=n_filters,
-        kernel_size=filter_width,
-        dilation_rate=128,
-        padding="causal",
-        activation="relu"
-    ),
     
     # Keep only the last timestep (it has "seen" the whole 180-day window)
     layers.Lambda(lambda x: x[:, -1, :]),
@@ -176,6 +159,83 @@ pred_c = to_celsius(pred)
 true_c = to_celsius(y_test)
 
 model.summary()
+
+# Visualizing results
+def plot_forecast(
+    df, X_test, y_test, pred_c,
+    test_start, lookback=60, horizon=14,
+    window_idx=0
+):
+
+    # Original dataset dates
+    dates = df["date"].values
+
+    # Find the starting index of this forecast
+    forecast_start = test_start + window_idx
+
+    # Historical dates and temperatures
+    history_dates = dates[
+        forecast_start - lookback : forecast_start
+    ]
+
+    history_temps = to_celsius(
+        X_test[window_idx]
+    ).flatten()
+
+    # Future dates
+    future_dates = dates[
+        forecast_start : forecast_start + horizon
+    ]
+
+    # Actual and predicted temperatures
+    actual = to_celsius(y_test[window_idx]).flatten()
+    predicted = pred_c[window_idx].flatten()
+
+    plt.figure(figsize=(12, 5))
+
+    plt.plot(
+        history_dates, history_temps,
+        label="Historical Temperature"
+    )
+
+    plt.plot(
+        future_dates, actual,
+        label="Actual Temperature",
+        marker="o"
+    )
+
+    plt.plot(
+        future_dates, predicted,
+        label="Predicted Temperature",
+        marker="o",
+        linestyle="--"
+    )
+
+    plt.axvline(
+        future_dates[0],
+        linestyle=":",
+        color="gray",
+        label="Forecast Origin"
+    )
+
+    plt.xlabel("Date")
+    plt.ylabel("Soil Temperature (°C)")
+    plt.title("14-Day Soil Temperature Forecast")
+
+    plt.legend()
+    plt.xticks(rotation=30)
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+
+    # Import to image
+    plt.savefig("graphs/forecast_results.png", dpi=300, bbox_inches='tight')
+
+
+plot_forecast(
+    df, X_test, y_test, pred_c,
+    test_start=val_end,
+    window_idx=30
+)
 
 # Final MAE and RMSE
 mae  = np.mean(np.abs(pred_c - true_c))
@@ -235,6 +295,15 @@ print(f"Baseline MAE: {base_mae:.2f} °C")
 # Baseline MAE: 1.38 °C
 
 # Also not much of an improvement.
+
+# Run 5
+
+# lookback = 60, dilation_rates = range(6)
+# CNN MAE:  1.06 °C
+# CNN RMSE: 1.36 °C
+# Baseline MAE: 1.38 °C
+
+# Performs slightly better than the baseline.
 
 
 ## Final Thoughts 
