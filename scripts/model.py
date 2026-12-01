@@ -102,7 +102,7 @@ model = models.Sequential([
         activation="relu"
     ),
     
-    # Keep only the last timestep (it has "seen" the whole 180-day window)
+    # Keep only the last timestep
     layers.Lambda(lambda x: x[:, -1, :]),
 
     # Fully connected layers
